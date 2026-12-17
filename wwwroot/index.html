@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ScreenStream — трансляция экрана</title>
+<style>
+  :root { --bg:#f4f5f7; --fg:#1b1e24; --card:#fff; --accent:#2563eb; --muted:#6b7280; --border:#e2e5ea; }
+  @media (prefers-color-scheme: dark) {
+    :root.auto { --bg:#12141a; --fg:#e6e8ee; --card:#1c1f27; --accent:#3b82f6; --muted:#9aa1ad; --border:#2a2e39; }
+  }
+  :root.dark { --bg:#12141a; --fg:#e6e8ee; --card:#1c1f27; --accent:#3b82f6; --muted:#9aa1ad; --border:#2a2e39; }
+  :root.light { --bg:#f4f5f7; --fg:#1b1e24; --card:#fff; --accent:#2563eb; --muted:#6b7280; --border:#e2e5ea; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; align-items:center; gap:12px; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  .status { padding:3px 10px; border-radius:999px; font-size:13px; background:var(--border); }
+  .status.on { background:#16a34a22; color:#16a34a; }
+  .status.off { background:#dc262622; color:#dc2626; }
+  main { padding:16px 20px; max-width:1400px; margin:0 auto; }
+  .viewer { background:#000; border-radius:10px; overflow:hidden; text-align:center; min-height:120px; }
+  .viewer img { max-width:100%; height:auto; display:none; }
+  .viewer .placeholder { color:#888; padding:60px 20px; display:block; }
+  .grid { display:grid; grid-template-columns: 320px 1fr; gap:16px; margin-top:16px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; }
+  .card h2 { font-size:15px; margin:0 0 12px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+  input, select, button { width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--fg); font-size:14px; }
+  button { cursor:pointer; border:none; background:var(--accent); color:#fff; margin-top:12px; font-weight:600; }
+  button.secondary { background:var(--border); color:var(--fg); }
+  button:hover { opacity:.9; }
+  .stats { display:grid; grid-template-columns:1fr 1fr; gap:8px; font-size:14px; }
+  .stats div { background:var(--bg); border-radius:8px; padding:8px 10px; }
+  .stats b { display:block; font-size:18px; }
+  .urls { font-size:13px; word-break:break-all; color:var(--muted); margin-top:8px; }
+  input[type=range] { padding:0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🖥️ ScreenStream</h1>
+  <span id="status" class="status off">остановлено</span>
+  <span style="flex:1"></span>
+  <button class="secondary" style="width:auto;margin:0" onclick="toggleTheme()">🌓 Тема</button>
+</header>
+<main>
+  <div class="viewer">
+    <img id="frame" alt="Трансляция экрана">
+    <div class="placeholder" id="placeholder">Нажмите «Старт», затем «Подключиться»</div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Управление</h2>
+      <button id="btnStart" onclick="start()">▶ Старт трансляции</button>
+      <button id="btnStop" class="secondary" onclick="stop()">■ Стоп</button>
+      <button id="btnConnect" onclick="connect()">🔗 Подключить просмотр</button>
+      <button id="btnDisconnect" class="secondary" onclick="disconnect()">✖ Отключить</button>
+
+      <label>Mонитор</label>
+      <select id="monitor"></select>
+
+      <label>FPS: <span id="fpsVal">10</span></label>
+      <input type="range" id="fps" min="1" max="30" value="10" oninput="fpsVal.textContent=this.value">
+
+      <label>Качество JPEG: <span id="qVal">60</span>%</label>
+      <input type="range" id="quality" min="5" max="95" value="60" oninput="qVal.textContent=this.value">
+
+      <label style="display:flex;align-items:center;gap:8px;margin-top:14px">
+        <input type="checkbox" id="cursor" style="width:auto;margin:0" checked> Показывать курсор
+      </label>
+      <button onclick="applyConfig()">Применить настройки</button>
+
+      <div class="urls" id="urls"></div>
+    </div>
+
+    <div class="card">
+      <h2>Статистика</h2>
+      <div class="stats">
+        <div>Клиенты <b id="stClients">–</b></div>
+        <div>FPS (факт.) <b id="stFps">–</b></div>
+        <div>Кадров всего <b id="stFrames">–</b></div>
+        <div>Трафик <b id="stTraffic">–</b></div>
+      </div>
+      <label>Токен (если сервер запущен с --token)</label>
+      <input id="token" placeholder="вставьте токен" oninput="onTokenChange()">
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let connected = false;
+
+function tokenQS() {
+  const t = $('token').value.trim() || new URLSearchParams(location.search).get('token') || '';
+  return t ? '?token=' + encodeURIComponent(t) : '';
+}
+function onTokenChange() {
+  const t = $('token').value.trim();
+  if (t) history.replaceState(null, '', location.pathname + '?token=' + encodeURIComponent(t));
+  if (connected) { disconnect(); connect(); }
+}
+function api(path, method = 'GET', body) {
+  return fetch(path + (path.includes('?') ? '&' : '?') + tokenQS().slice(1), { method, body: body ? JSON.stringify(body) : undefined,
+    headers: body ? {'Content-Type':'application/json'} : undefined }).then(async r => {
+      if (r.status === 401) { alert('Неверный токен'); throw new Error('401'); }
+      return r.json().catch(() => ({}));
+    });
+}
+
+async function start()   { await api('/api/start', 'POST'); refresh(); }
+async function stop()    { await api('/api/stop', 'POST'); disconnect(); refresh(); }
+async function applyConfig() {
+  await api('/api/config', 'POST', {
+    fps: +$('fps').value, quality: +$('quality').value,
+    monitor: +$('monitor').value, showCursor: $('cursor').checked
+  });
+  refresh();
+}
+
+function connect() {
+  if (connected) return;
+  $('frame').src = '/stream' + tokenQS();
+  $('frame').style.display = 'block';
+  $('placeholder').style.display = 'none';
+  connected = true;
+}
+function disconnect() {
+  $('frame').src = '';
+  $('frame').style.display = 'none';
+  $('placeholder').style.display = 'block';
+  connected = false;
+}
+
+async function refresh() {
+  try {
+    const s = await api('/api/status');
+    const st = $('status');
+    st.textContent = s.running ? 'идёт трансляция' : 'остановлено';
+    st.className = 'status ' + (s.running ? 'on' : 'off');
+    $('stClients').textContent = s.clients + ' / ' + s.maxClients;
+    $('stFps').textContent = s.running ? s.fps : '–';
+    $('stFrames').textContent = s.totalFrames;
+    $('stTraffic').textContent = s.trafficMb + ' МБ';
+    if (!s.running && connected) disconnect();
+  } catch {}
+}
+
+async function init() {
+  const t = new URLSearchParams(location.search).get('token');
+  if (t) $('token').value = t;
+
+  try {
+    const monitors = await api('/api/monitors');
+    $('monitor').innerHTML = '<option value="-1">Весь экран</option>' +
+      monitors.map((m, i) => `<option value="${i}">Монитор ${i + 1}: ${m}</option>`).join('');
+  } catch {}
+
+  const s = await api('/api/status').catch(() => null);
+  if (s) {
+    $('fps').value = s.targetFps; fpsVal.textContent = s.targetFps;
+    $('quality').value = s.jpegQuality; qVal.textContent = s.jpegQuality;
+    $('monitor').value = s.monitor;
+    $('cursor').checked = s.showCursor;
+  }
+
+  $('urls').innerHTML = 'Адрес для других устройств в сети:<br><b>' + location.origin + '/</b>';
+  refresh();
+  setInterval(refresh, 2000);
+
+  // автоподключение при наличии токена в URL (например, при открытии ссылки)
+  if (t) { start().then(connect); }
+}
+init();
+
+function toggleTheme() {
+  const r = document.documentElement;
+  r.classList.toggle('dark');
+  r.classList.toggle('light');
+}
+</script>
+</body>
+</html>
